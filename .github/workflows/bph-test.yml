@@ -1,0 +1,87 @@
+name: Backpack Hero APK Smoke Test
+
+# Manual trigger: paste a gofile /d/ link (or any direct APK URL).
+# Push trigger only validates the workflow/scripts (no APK URL -> no emulator run).
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "APK URL (gofile.io/d/... or direct link)"
+        required: true
+        type: string
+      apk_md5:
+        description: "Expected APK MD5 (optional)"
+        required: false
+        type: string
+      farlands_url:
+        description: "Farlands zip URL (optional, gofile or direct)"
+        required: false
+        type: string
+      label:
+        description: "Run label, e.g. A2 (optional)"
+        required: false
+        type: string
+  push:
+    paths:
+      - ".github/workflows/bph-test.yml"
+      - "scripts/**"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate scripts
+        run: |
+          bash -n scripts/download_file.sh
+          bash -n scripts/run_test.sh
+          bash -n scripts/run_oink_test.sh
+          python3 -m py_compile scripts/resolve_gofile.py
+
+      # KVM is required for a usable emulator on GitHub-hosted runners.
+      - name: Enable KVM
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # API 34 google_apis x86_64 ships libndk_translation, which runs the
+      # ARM64-only game libraries via translation. NOTE: the real device is
+      # Android 10 (API 29); API 34 differs in storage/permission behaviour,
+      # and translated crash PCs will not match on-device tombstones.
+      # This proves startup/logic (scan, containers, logs), not driver issues.
+      - name: Run emulator smoke test
+        if: github.event_name == 'workflow_dispatch'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          APK_MD5: ${{ inputs.apk_md5 }}
+          FARLANDS_URL: ${{ inputs.farlands_url }}
+          LABEL: ${{ inputs.label }}
+          WAIT_SECONDS: "30"
+          ARTIFACTS_DIR: artifacts
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/run_test.sh
+
+      - name: Upload artifacts
+        if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bph-test-${{ inputs.label || github.run_number }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14

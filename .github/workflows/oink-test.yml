@@ -1,0 +1,90 @@
+name: Oink Loader Smoke Test
+
+# Same pattern as bph-test.yml. Without data_url this only proves the loader
+# APK installs and starts (dlopen / early init). Full boot needs the ~472MB
+# data zip via data_url.
+# IMPORTANT: emulator GPU is SwiftShader, NOT Mali-G77 — a pass here does not
+# prove the Kirin tablet path; a fail here (no log.txt) still localises
+# early-death causes (missing symbols, ISA, log-open timing).
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Loader APK URL (gofile.io/d/... or direct link)"
+        required: true
+        type: string
+      apk_md5:
+        description: "Expected APK MD5 (optional)"
+        required: false
+        type: string
+      data_url:
+        description: "Data zip URL (optional; zip containing the files/ payload)"
+        required: false
+        type: string
+      env_content:
+        description: "env.txt content (optional; default v3 flags used when empty)"
+        required: false
+        type: string
+      label:
+        description: "Run label, e.g. v3 (optional)"
+        required: false
+        type: string
+  push:
+    paths:
+      - ".github/workflows/oink-test.yml"
+      - "scripts/**"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate scripts
+        run: |
+          bash -n scripts/download_file.sh
+          bash -n scripts/run_test.sh
+          bash -n scripts/run_oink_test.sh
+          python3 -m py_compile scripts/resolve_gofile.py
+
+      - name: Enable KVM
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Run emulator smoke test
+        if: github.event_name == 'workflow_dispatch'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          APK_MD5: ${{ inputs.apk_md5 }}
+          DATA_URL: ${{ inputs.data_url }}
+          ENV_CONTENT: ${{ inputs.env_content }}
+          LABEL: ${{ inputs.label }}
+          WAIT_SECONDS: "25"
+          ARTIFACTS_DIR: artifacts
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/run_oink_test.sh
+
+      - name: Upload artifacts
+        if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: oink-test-${{ inputs.label || github.run_number }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
