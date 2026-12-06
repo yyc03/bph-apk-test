@@ -1,0 +1,4 @@
+artifacts/
+*.apk
+*.zip
+__pycache__/
