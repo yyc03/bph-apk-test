@@ -25,13 +25,20 @@ import urllib.request
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 
-def http(url, method="GET", headers=None, data=None, timeout=30):
-    req = urllib.request.Request(url, method=method, data=data)
-    req.add_header("User-Agent", UA)
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+def http(url, method="GET", headers=None, data=None, timeout=60, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, method=method, data=data)
+        req.add_header("User-Agent", UA)
+        req.add_header("Accept", "application/json, text/javascript, */*")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as e:  # transient network/read timeouts: retry
+            last_err = e
+    raise last_err
 
 
 def guest_token():
@@ -48,11 +55,33 @@ def website_token():
     if override:
         return override
     js = http("https://gofile.io/js/wt.obf.js").decode("utf-8", "replace")
+    # Node harness for wt.obf.js. NOTE: process.argv[1] is this runner file
+    # itself; the wt source path is process.argv[2]. (Eval'ing argv[1] makes
+    # the runner eval itself recursively -> RangeError: Maximum call stack.)
+    # Browser-global stubs (minimal, documented): window/self point at the
+    # global object; navigator/location/document are inert stand-ins in case
+    # the obfuscated script probes them. The script is executed with
+    # vm.runInThisContext (script semantics) instead of eval, and
+    # generateWT is resolved from global/window/module scopes; async
+    # results are awaited.
     runner = (
-        "global.window = global;\n"
         "const fs = require('fs');\n"
-        "eval(fs.readFileSync(process.argv[1], 'utf8'));\n"
-        "console.log(generateWT());\n"
+        "const vm = require('vm');\n"
+        "globalThis.window = globalThis;\n"
+        "globalThis.self = globalThis;\n"
+        "globalThis.navigator = { userAgent: 'Mozilla/5.0', language: 'en-US' };\n"
+        "globalThis.location = { href: 'https://gofile.io/', hostname: 'gofile.io', protocol: 'https:' };\n"
+        "globalThis.document = { cookie: '', location: globalThis.location };\n"
+        "const code = fs.readFileSync(process.argv[2], 'utf8');\n"
+        "vm.runInThisContext(code, { filename: 'wt.obf.js' });\n"
+        "(async () => {\n"
+        "  const fn = globalThis.generateWT || globalThis.window.generateWT ||\n"
+        "             (typeof generateWT === 'function' ? generateWT : null) ||\n"
+        "             (module.exports && module.exports.generateWT);\n"
+        "  if (typeof fn !== 'function') { console.error('generateWT not found'); process.exit(3); }\n"
+        "  const wt = await fn();\n"
+        "  console.log(String(wt).trim());\n"
+        "})().catch(e => { console.error(String(e && e.stack || e)); process.exit(4); });\n"
     )
     with tempfile.TemporaryDirectory() as td:
         wt_path = os.path.join(td, "wt.obf.js")
@@ -79,10 +108,16 @@ def contents(code, token, wt):
 
 
 def pick_file(data, prefer_ext):
-    children = data.get("data", {}).get("children", {})
-    files = [c for c in children.values() if c.get("type") == "file" and c.get("link")]
-    if not files and data.get("data", {}).get("link"):
-        files = [data["data"]]
+    node = data.get("data", {})
+    # Single-file content: the node itself is the file.
+    if node.get("type") == "file" and node.get("link"):
+        return node
+    children = node.get("children", {})
+    if isinstance(children, dict):
+        children = list(children.values())
+    files = [c for c in children if c.get("type") == "file" and c.get("link")]
+    if not files and node.get("link"):
+        files = [node]
     if not files:
         raise RuntimeError(f"no downloadable file in contents: {json.dumps(data)[:300]}")
     if prefer_ext:
