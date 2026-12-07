@@ -22,6 +22,7 @@ if [[ "$URL" =~ gofile\.io/d/ ]]; then
   NAME="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' <<<"$RESOLVED")"
   echo "[download] resolved: $NAME"
   curl -L --fail --retry 3 --retry-delay 5 \
+    -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36" \
     -H "Cookie: accountToken=$TOKEN" \
     -o "$DEST" "$LINK"
 else
